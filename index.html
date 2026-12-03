@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="GeoNotes is a lightweight offline-first PWA for saving notes with camera photos and GPS location.">
+  <meta name="theme-color" content="#1e40af">
+  <title>GeoNotes</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <a href="#notes" class="brand">GeoNotes</a>
+        <span id="connection-badge" class="status-badge online">Online</span>
+      </div>
+      <nav class="main-nav" aria-label="Main navigation">
+        <a href="#notes" data-view="notes" class="nav-link active">Notes</a>
+        <a href="#add" data-view="add" class="nav-link">New Note</a>
+        <a href="#info" data-view="info" class="nav-link">Info</a>
+      </nav>
+    </div>
+  </header>
+
+  <div id="offline-banner" class="offline-banner" role="status" hidden>
+    You are currently offline. You can still browse saved notes, take photos, attach GPS coordinates, and create new notes. Street address lookup will work again once you reconnect.
+  </div>
+
+  <main class="container">
+    <!-- View 1: Notes list -->
+    <section id="view-notes" class="view">
+      <div class="section-header">
+        <h1>Saved Notes</h1>
+        <a href="#add" class="btn btn-primary">+ New Note</a>
+      </div>
+
+      <div class="search-wrap">
+        <input
+          type="search"
+          id="search-input"
+          class="input"
+          placeholder="Search by title, text, or location..."
+          aria-label="Search notes"
+        >
+      </div>
+
+      <div id="notes-list" class="notes-grid"></div>
+
+      <div id="empty-state" class="empty-state card" hidden>
+        <p>No notes yet.</p>
+        <p class="muted">Create your first note with a photo or your current location.</p>
+        <a href="#add" class="btn btn-primary">Create Note</a>
+      </div>
+    </section>
+
+    <!-- View 2: Create a new note -->
+    <section id="view-add" class="view" hidden>
+      <div class="section-header">
+        <h1>New Note</h1>
+      </div>
+
+      <form id="note-form" class="card form-card">
+        <div class="field">
+          <label for="note-title">Title</label>
+          <input
+            id="note-title"
+            type="text"
+            class="input"
+            required
+            maxlength="80"
+            placeholder="e.g. Old Town Square"
+          >
+        </div>
+
+        <div class="field">
+          <label for="note-body">Description</label>
+          <textarea
+            id="note-body"
+            class="input"
+            rows="3"
+            maxlength="500"
+            placeholder="Write a short note about this place..."
+          ></textarea>
+        </div>
+
+        <!-- Native feature 1: Camera -->
+        <div class="field">
+          <span class="field-label">Photo (Camera)</span>
+          <div class="button-row">
+            <button type="button" id="btn-open-camera" class="btn btn-secondary">Open Camera</button>
+            <button type="button" id="btn-take-photo" class="btn btn-primary" hidden>Take Photo</button>
+            <button type="button" id="btn-close-camera" class="btn btn-ghost" hidden>Cancel</button>
+            <label class="btn btn-ghost file-label">
+              Upload Image
+              <input type="file" id="photo-file-input" accept="image/*" capture="environment" hidden>
+            </label>
+          </div>
+
+          <video id="camera-video" class="camera-preview" autoplay playsinline hidden></video>
+          <canvas id="camera-canvas" hidden></canvas>
+
+          <div id="photo-preview-wrap" class="photo-preview-wrap" hidden>
+            <img id="photo-preview" alt="Note photo preview">
+            <button type="button" id="btn-remove-photo" class="btn btn-danger-outline btn-sm">Remove photo</button>
+          </div>
+
+          <p id="camera-status" class="helper-text"></p>
+        </div>
+
+        <!-- Native feature 2: Geolocation -->
+        <div class="field">
+          <span class="field-label">Location (GPS)</span>
+          <div class="button-row">
+            <button type="button" id="btn-get-location" class="btn btn-secondary">Get Current Location</button>
+            <button type="button" id="btn-clear-location" class="btn btn-ghost" hidden>Clear</button>
+          </div>
+          <p id="location-status" class="helper-text">No location attached.</p>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Save Note</button>
+          <a href="#notes" class="btn btn-ghost">Cancel</a>
+        </div>
+      </form>
+    </section>
+
+    <!-- View 3: Single note details -->
+    <section id="view-detail" class="view" hidden>
+      <a href="#notes" class="back-link">&larr; Back to Notes</a>
+      <article id="detail-content" class="card detail-card"></article>
+    </section>
+
+    <!-- View 4: Offline status & app info -->
+    <section id="view-info" class="view" hidden>
+      <div class="section-header">
+        <h1>App Info</h1>
+      </div>
+
+      <div class="card info-card">
+        <h2>Status</h2>
+        <dl class="info-list">
+          <div class="info-row">
+            <dt>Network</dt>
+            <dd id="info-connection">Online</dd>
+          </div>
+          <div class="info-row">
+            <dt>Saved notes</dt>
+            <dd id="info-count">0</dd>
+          </div>
+          <div class="info-row">
+            <dt>Local storage used</dt>
+            <dd id="info-storage">0 KB</dd>
+          </div>
+        </dl>
+        <div class="button-row">
+          <button type="button" id="btn-install" class="btn btn-primary" hidden>Install GeoNotes</button>
+        </div>
+      </div>
+
+      <div class="card info-card">
+        <h2>Offline Features</h2>
+        <ul class="feature-list">
+          <li><strong>Available offline:</strong> viewing all screens and saved notes, searching notes, taking photos with the camera, reading GPS coordinates, creating and deleting notes.</li>
+          <li><strong>Requires internet:</strong> converting GPS coordinates to a readable street/city name via OpenStreetMap and opening external map links.</li>
+        </ul>
+      </div>
+
+      <div class="card info-card">
+        <h2>Storage</h2>
+        <p class="muted">Notes are stored locally in your browser using <code>localStorage</code>.</p>
+        <button type="button" id="btn-clear-all" class="btn btn-danger-outline">Delete All Notes</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
