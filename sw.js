@@ -1,7 +1,7 @@
-const STATIC_CACHE = 'geonotes-static-v2';
-const API_CACHE = 'geonotes-api-v2';
+const STATIC_CACHE = 'geonotes-static-v3';
+const API_CACHE = 'geonotes-api-v3';
 
-const PRECACHE_ASSETS = [
+const FILES_TO_CACHE = [
   './',
   './index.html',
   './style.css',
@@ -11,27 +11,33 @@ const PRECACHE_ASSETS = [
   './icons/icon-512.png',
 ];
 
-// Install: pre-cache app files so the app works offline immediately
-self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(STATIC_CACHE).then((cache) => cache.addAll(PRECACHE_ASSETS)));
+// Install: save all app files into the cache
+self.addEventListener('install', function (event) {
+  event.waitUntil(
+    caches.open(STATIC_CACHE).then(function (cache) {
+      return cache.addAll(FILES_TO_CACHE);
+    })
+  );
   self.skipWaiting();
 });
 
-// Activate: delete outdated caches from previous versions
-self.addEventListener('activate', (event) => {
+// Activate: remove old cache versions
+self.addEventListener('activate', function (event) {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== STATIC_CACHE && key !== API_CACHE)
-          .map((key) => caches.delete(key))
-      )
-    )
+    caches.keys().then(function (keys) {
+      return Promise.all(
+        keys.map(function (key) {
+          if (key !== STATIC_CACHE && key !== API_CACHE) {
+            return caches.delete(key);
+          }
+        })
+      );
+    })
   );
   self.clients.claim();
 });
 
-// Cache First: best for icons and manifest that rarely change
+// Strategy 1: Cache First (for icons and manifest)
 async function cacheFirst(request) {
   const cached = await caches.match(request);
   if (cached) return cached;
@@ -44,47 +50,60 @@ async function cacheFirst(request) {
   return response;
 }
 
-// Stale-While-Revalidate: fast load from cache + background update for HTML/CSS/JS
+// Strategy 2: Stale-While-Revalidate (for HTML, CSS, JS)
 async function staleWhileRevalidate(request) {
   const cache = await caches.open(STATIC_CACHE);
   const cached = await cache.match(request);
 
-  const network = fetch(request)
-    .then((response) => {
+  // Fetch a fresh copy in the background to update the cache
+  const networkPromise = fetch(request)
+    .then(function (response) {
       if (response.ok) cache.put(request, response.clone());
       return response;
     })
-    .catch(() => null);
+    .catch(function () {
+      return null;
+    });
 
-  return cached || (await network) || (await cache.match('./index.html'));
+  if (cached) return cached;
+
+  const networkResponse = await networkPromise;
+  if (networkResponse) return networkResponse;
+
+  return cache.match('./index.html');
 }
 
-// Network First: try fresh address lookup online, fall back to cache offline
+// Strategy 3: Network First (for OpenStreetMap address API)
 async function networkFirst(request) {
   const cache = await caches.open(API_CACHE);
   try {
     const response = await fetch(request);
     if (response.ok) cache.put(request, response.clone());
     return response;
-  } catch {
-    return (await cache.match(request)) || new Response('{}', { status: 503 });
+  } catch (err) {
+    const cached = await cache.match(request);
+    if (cached) return cached;
+    return new Response('{}', { status: 503 });
   }
 }
 
-// Choose caching strategy based on the type of request
-self.addEventListener('fetch', (event) => {
-  const { request } = event;
+// Pick the right caching strategy for each request
+self.addEventListener('fetch', function (event) {
+  const request = event.request;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
 
   if (url.hostname === 'nominatim.openstreetmap.org') {
     event.respondWith(networkFirst(request));
-  } else if (url.origin === self.location.origin) {
-    if (url.pathname.includes('/icons/') || url.pathname.endsWith('manifest.json')) {
-      event.respondWith(cacheFirst(request));
-    } else {
-      event.respondWith(staleWhileRevalidate(request));
-    }
+    return;
+  }
+
+  if (url.origin !== self.location.origin) return;
+
+  if (url.pathname.includes('/icons/') || url.pathname.endsWith('manifest.json')) {
+    event.respondWith(cacheFirst(request));
+  } else {
+    event.respondWith(staleWhileRevalidate(request));
   }
 });
