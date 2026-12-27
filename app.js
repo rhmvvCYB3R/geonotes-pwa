@@ -1,67 +1,17 @@
-// Storage key used in localStorage
 const STORAGE_KEY = 'geonotes_items';
+const $ = (id) => document.getElementById(id);
 
-// Temporary state for the "New Note" form
-let currentPhotoData = null;
-let currentLocation = null;
+let photoData = null;
+let locationData = null;
 let cameraStream = null;
-let deferredInstallPrompt = null;
+let installPrompt = null;
 
-// Cached DOM elements
-const views = {
-  notes: document.getElementById('view-notes'),
-  add: document.getElementById('view-add'),
-  detail: document.getElementById('view-detail'),
-  info: document.getElementById('view-info'),
-};
-
-const navLinks = document.querySelectorAll('.nav-link');
-const offlineBanner = document.getElementById('offline-banner');
-const connectionBadge = document.getElementById('connection-badge');
-
-// Notes list view elements
-const notesListEl = document.getElementById('notes-list');
-const emptyStateEl = document.getElementById('empty-state');
-const searchInput = document.getElementById('search-input');
-
-// Add form elements
-const noteForm = document.getElementById('note-form');
-const titleInput = document.getElementById('note-title');
-const bodyInput = document.getElementById('note-body');
-
-// Camera elements
-const btnOpenCamera = document.getElementById('btn-open-camera');
-const btnTakePhoto = document.getElementById('btn-take-photo');
-const btnCloseCamera = document.getElementById('btn-close-camera');
-const photoFileInput = document.getElementById('photo-file-input');
-const cameraVideo = document.getElementById('camera-video');
-const cameraCanvas = document.getElementById('camera-canvas');
-const photoPreviewWrap = document.getElementById('photo-preview-wrap');
-const photoPreview = document.getElementById('photo-preview');
-const btnRemovePhoto = document.getElementById('btn-remove-photo');
-const cameraStatus = document.getElementById('camera-status');
-
-// Geolocation elements
-const btnGetLocation = document.getElementById('btn-get-location');
-const btnClearLocation = document.getElementById('btn-clear-location');
-const locationStatus = document.getElementById('location-status');
-
-// Detail & info elements
-const detailContent = document.getElementById('detail-content');
-const infoConnection = document.getElementById('info-connection');
-const infoCount = document.getElementById('info-count');
-const infoStorage = document.getElementById('info-storage');
-const btnInstall = document.getElementById('btn-install');
-const btnClearAll = document.getElementById('btn-clear-all');
-
-// --- Local storage helpers ---
+// --- Helpers ---
 
 function loadNotes() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : [];
-  } catch (err) {
-    console.error('Failed to read notes from localStorage:', err);
+    return JSON.parse(localStorage.getItem(STORAGE_KEY)) || [];
+  } catch {
     return [];
   }
 }
@@ -70,506 +20,322 @@ function saveNotes(notes) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
     return true;
-  } catch (err) {
-    alert('Could not save note. Local storage might be full.');
-    console.error('Failed to save notes:', err);
+  } catch {
+    alert('Could not save note. Browser storage may be full.');
     return false;
   }
 }
 
-function formatDate(timestamp) {
-  return new Date(timestamp).toLocaleString(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
+// Escape user text before inserting into HTML templates
+function esc(text) {
+  return String(text || '').replace(/[&<>"']/g, (ch) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+  ));
 }
 
-// --- Routing between views ---
+function formatDate(ts) {
+  return new Date(ts).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+// --- Views & routing ---
 
 function handleRoute() {
-  const hash = window.location.hash || '#notes';
+  const hash = location.hash || '#notes';
+  if (!hash.startsWith('#add')) stopCamera();
 
-  // Turn off the camera if the user navigates away from the form
-  if (!hash.startsWith('#add')) {
-    stopCamera();
-  }
+  document.querySelectorAll('.view').forEach((v) => { v.hidden = true; });
 
-  Object.values(views).forEach((section) => {
-    section.hidden = true;
-  });
-
-  let activeTab = 'notes';
-
+  let tab = 'notes';
   if (hash === '#add') {
-    views.add.hidden = false;
-    activeTab = 'add';
+    $('view-add').hidden = false;
+    tab = 'add';
   } else if (hash === '#info') {
-    views.info.hidden = false;
-    activeTab = 'info';
+    $('view-info').hidden = false;
+    tab = 'info';
     renderInfo();
   } else if (hash.startsWith('#detail/')) {
-    const noteId = hash.replace('#detail/', '');
-    views.detail.hidden = false;
-    activeTab = 'notes';
-    renderDetail(noteId);
+    $('view-detail').hidden = false;
+    renderDetail(hash.slice(8));
   } else {
-    views.notes.hidden = false;
-    activeTab = 'notes';
+    $('view-notes').hidden = false;
     renderNotes();
   }
 
-  navLinks.forEach((link) => {
-    link.classList.toggle('active', link.dataset.view === activeTab);
+  document.querySelectorAll('.nav-link').forEach((link) => {
+    link.classList.toggle('active', link.dataset.view === tab);
   });
 }
-
-// --- View 1: Notes list ---
 
 function renderNotes() {
-  const notes = loadNotes();
-  const query = searchInput.value.trim().toLowerCase();
+  const q = $('search-input').value.trim().toLowerCase();
+  const notes = loadNotes().filter((n) =>
+    !q || `${n.title} ${n.body} ${n.location?.label || ''}`.toLowerCase().includes(q)
+  );
 
-  const filtered = notes.filter((note) => {
-    if (!query) return true;
-    const text = [
-      note.title,
-      note.body,
-      note.location ? note.location.label : '',
-    ]
-      .join(' ')
-      .toLowerCase();
-    return text.includes(query);
-  });
-
-  notesListEl.innerHTML = '';
-
-  if (filtered.length === 0) {
-    emptyStateEl.hidden = false;
-    return;
-  }
-
-  emptyStateEl.hidden = true;
-
-  filtered.forEach((note) => {
-    const card = document.createElement('a');
-    card.href = `#detail/${note.id}`;
-    card.className = 'note-card';
-
-    if (note.photo) {
-      const img = document.createElement('img');
-      img.src = note.photo;
-      img.alt = note.title;
-      img.className = 'note-thumb';
-      img.loading = 'lazy';
-      card.appendChild(img);
-    }
-
-    const body = document.createElement('div');
-    body.className = 'note-card-body';
-
-    const title = document.createElement('h2');
-    title.className = 'note-card-title';
-    title.textContent = note.title;
-    body.appendChild(title);
-
-    if (note.body) {
-      const excerpt = document.createElement('p');
-      excerpt.className = 'note-card-excerpt';
-      excerpt.textContent = note.body;
-      body.appendChild(excerpt);
-    }
-
-    const meta = document.createElement('div');
-    meta.className = 'note-meta';
-
-    const dateSpan = document.createElement('span');
-    dateSpan.textContent = formatDate(note.createdAt);
-    meta.appendChild(dateSpan);
-
-    if (note.location) {
-      const locSpan = document.createElement('span');
-      locSpan.textContent = `Location: ${note.location.label}`;
-      meta.appendChild(locSpan);
-    }
-
-    body.appendChild(meta);
-    card.appendChild(body);
-    notesListEl.appendChild(card);
-  });
+  $('empty-state').hidden = notes.length > 0;
+  $('notes-list').innerHTML = notes.map((n) => `
+    <a href="#detail/${esc(n.id)}" class="note-card">
+      ${n.photo ? `<img src="${n.photo}" alt="${esc(n.title)}" class="note-thumb" loading="lazy">` : ''}
+      <div class="note-card-body">
+        <h2 class="note-card-title">${esc(n.title)}</h2>
+        ${n.body ? `<p class="note-card-excerpt">${esc(n.body)}</p>` : ''}
+        <div class="note-meta">
+          <span>${formatDate(n.createdAt)}</span>
+          ${n.location ? `<span>Location: ${esc(n.location.label)}</span>` : ''}
+        </div>
+      </div>
+    </a>
+  `).join('');
 }
 
-// --- View 3: Single note detail ---
-
-function renderDetail(noteId) {
-  const notes = loadNotes();
-  const note = notes.find((item) => item.id === noteId);
-
-  detailContent.innerHTML = '';
-
+function renderDetail(id) {
+  const note = loadNotes().find((n) => n.id === id);
   if (!note) {
-    const msg = document.createElement('p');
-    msg.textContent = 'Note not found.';
-    detailContent.appendChild(msg);
+    $('detail-content').innerHTML = '<p>Note not found.</p>';
     return;
   }
 
-  if (note.photo) {
-    const img = document.createElement('img');
-    img.src = note.photo;
-    img.alt = note.title;
-    img.className = 'detail-photo';
-    detailContent.appendChild(img);
-  }
+  const mapUrl = note.location
+    ? `https://www.openstreetmap.org/?mlat=${note.location.lat}&mlon=${note.location.lng}#map=16/${note.location.lat}/${note.location.lng}`
+    : '';
 
-  const heading = document.createElement('h1');
-  heading.textContent = note.title;
-  detailContent.appendChild(heading);
+  $('detail-content').innerHTML = `
+    ${note.photo ? `<img src="${note.photo}" alt="${esc(note.title)}" class="detail-photo">` : ''}
+    <h1>${esc(note.title)}</h1>
+    ${note.body ? `<p class="detail-body">${esc(note.body)}</p>` : ''}
+    <div class="detail-meta">
+      <span>Created: ${formatDate(note.createdAt)}</span>
+      ${note.location ? `
+        <span>Location: ${esc(note.location.label)}</span>
+        <span>Coordinates: ${note.location.lat.toFixed(5)}, ${note.location.lng.toFixed(5)}</span>
+      ` : ''}
+    </div>
+    <div class="detail-actions">
+      ${note.location && navigator.onLine ? `<a href="${mapUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">Open on Map</a>` : ''}
+      <button type="button" id="btn-delete-note" class="btn btn-danger-outline">Delete Note</button>
+    </div>
+  `;
 
-  if (note.body) {
-    const body = document.createElement('p');
-    body.className = 'detail-body';
-    body.textContent = note.body;
-    detailContent.appendChild(body);
-  }
-
-  const meta = document.createElement('div');
-  meta.className = 'detail-meta';
-
-  const dateLine = document.createElement('span');
-  dateLine.textContent = `Created: ${formatDate(note.createdAt)}`;
-  meta.appendChild(dateLine);
-
-  if (note.location) {
-    const locLine = document.createElement('span');
-    locLine.textContent = `Location: ${note.location.label}`;
-    meta.appendChild(locLine);
-
-    const coordsLine = document.createElement('span');
-    coordsLine.textContent = `Coordinates: ${note.location.lat.toFixed(5)}, ${note.location.lng.toFixed(5)}`;
-    meta.appendChild(coordsLine);
-  }
-
-  detailContent.appendChild(meta);
-
-  const actions = document.createElement('div');
-  actions.className = 'detail-actions';
-
-  if (note.location && navigator.onLine) {
-    const mapLink = document.createElement('a');
-    mapLink.href = `https://www.openstreetmap.org/?mlat=${note.location.lat}&mlon=${note.location.lng}#map=16/${note.location.lat}/${note.location.lng}`;
-    mapLink.target = '_blank';
-    mapLink.rel = 'noopener noreferrer';
-    mapLink.className = 'btn btn-secondary';
-    mapLink.textContent = 'Open on Map';
-    actions.appendChild(mapLink);
-  }
-
-  const deleteBtn = document.createElement('button');
-  deleteBtn.type = 'button';
-  deleteBtn.className = 'btn btn-danger-outline';
-  deleteBtn.textContent = 'Delete Note';
-  deleteBtn.addEventListener('click', () => {
+  $('btn-delete-note').addEventListener('click', () => {
     if (confirm('Delete this note?')) {
-      const updated = loadNotes().filter((item) => item.id !== note.id);
-      saveNotes(updated);
-      window.location.hash = '#notes';
+      saveNotes(loadNotes().filter((n) => n.id !== note.id));
+      location.hash = '#notes';
     }
   });
-  actions.appendChild(deleteBtn);
-
-  detailContent.appendChild(actions);
 }
-
-// --- View 4: Info & status ---
 
 function renderInfo() {
-  const notes = loadNotes();
   const raw = localStorage.getItem(STORAGE_KEY) || '';
-  const sizeKb = (new Blob([raw]).size / 1024).toFixed(1);
-
-  infoConnection.textContent = navigator.onLine ? 'Online' : 'Offline';
-  infoCount.textContent = String(notes.length);
-  infoStorage.textContent = `${sizeKb} KB`;
+  $('info-connection').textContent = navigator.onLine ? 'Online' : 'Offline';
+  $('info-count').textContent = loadNotes().length;
+  $('info-storage').textContent = `${(new Blob([raw]).size / 1024).toFixed(1)} KB`;
 }
 
 // --- Native feature 1: Camera (MediaDevices API) ---
 
 async function openCamera() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    cameraStatus.textContent = 'Camera API is not supported in this browser. Use "Upload Image" instead.';
+  if (!navigator.mediaDevices?.getUserMedia) {
+    $('camera-status').textContent = 'Camera not supported. Use "Upload Image" instead.';
     return;
   }
 
-  cameraStatus.textContent = 'Starting camera...';
-
+  $('camera-status').textContent = 'Starting camera...';
   try {
-    // Prefer rear camera on mobile, fall back to default webcam on desktop
-    try {
-      cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-        audio: false,
-      });
-    } catch {
-      cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: false,
-      });
-    }
+    // Try rear camera first on phones, fall back to any webcam on desktop
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+      .catch(() => navigator.mediaDevices.getUserMedia({ video: true }));
 
-    cameraVideo.srcObject = cameraStream;
-    cameraVideo.hidden = false;
-    btnOpenCamera.hidden = true;
-    btnTakePhoto.hidden = false;
-    btnCloseCamera.hidden = false;
-    cameraStatus.textContent = 'Camera ready. Click "Take Photo" to capture.';
-  } catch (err) {
-    cameraStatus.textContent = 'Could not access camera. Check permissions or use "Upload Image".';
-    console.error('Camera error:', err);
+    $('camera-video').srcObject = cameraStream;
+    $('camera-video').hidden = false;
+    $('btn-open-camera').hidden = true;
+    $('btn-take-photo').hidden = false;
+    $('btn-close-camera').hidden = false;
+    $('camera-status').textContent = 'Camera ready. Click "Take Photo".';
+  } catch {
+    $('camera-status').textContent = 'Camera access denied or unavailable. Use "Upload Image".';
   }
 }
 
 function stopCamera() {
-  if (cameraStream) {
-    cameraStream.getTracks().forEach((track) => track.stop());
-    cameraStream = null;
-  }
-  cameraVideo.srcObject = null;
-  cameraVideo.hidden = true;
-  btnOpenCamera.hidden = false;
-  btnTakePhoto.hidden = true;
-  btnCloseCamera.hidden = true;
+  cameraStream?.getTracks().forEach((t) => t.stop());
+  cameraStream = null;
+  $('camera-video').srcObject = null;
+  $('camera-video').hidden = true;
+  $('btn-open-camera').hidden = false;
+  $('btn-take-photo').hidden = true;
+  $('btn-close-camera').hidden = true;
 }
 
-function drawResizedImage(source, sourceWidth, sourceHeight) {
-  const maxWidth = 480;
-  const scale = sourceWidth > maxWidth ? maxWidth / sourceWidth : 1;
-  cameraCanvas.width = Math.round(sourceWidth * scale);
-  cameraCanvas.height = Math.round(sourceHeight * scale);
+// Resize image to max 480px width and compress as JPEG for localStorage
+function compressImage(src, w, h) {
+  const scale = w > 480 ? 480 / w : 1;
+  const canvas = $('camera-canvas');
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  canvas.getContext('2d').drawImage(src, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.72);
+}
 
-  const ctx = cameraCanvas.getContext('2d');
-  ctx.drawImage(source, 0, 0, cameraCanvas.width, cameraCanvas.height);
-
-  // Compress as JPEG so photos stay small inside localStorage
-  return cameraCanvas.toDataURL('image/jpeg', 0.72);
+function setPhoto(dataUrl, msg) {
+  photoData = dataUrl;
+  $('photo-preview').src = dataUrl || '';
+  $('photo-preview-wrap').hidden = !dataUrl;
+  $('camera-status').textContent = msg;
+  if (!dataUrl) $('photo-file-input').value = '';
 }
 
 function takePhoto() {
-  if (!cameraStream || cameraVideo.videoWidth === 0) return;
-
-  currentPhotoData = drawResizedImage(
-    cameraVideo,
-    cameraVideo.videoWidth,
-    cameraVideo.videoHeight
-  );
-
-  showPhotoPreview(currentPhotoData);
+  const video = $('camera-video');
+  if (!cameraStream || !video.videoWidth) return;
+  setPhoto(compressImage(video, video.videoWidth, video.videoHeight), 'Photo captured.');
   stopCamera();
-  cameraStatus.textContent = 'Photo captured.';
 }
 
-function handleFileUpload(event) {
-  const file = event.target.files[0];
+function handleFileUpload(e) {
+  const file = e.target.files[0];
   if (!file) return;
-
   const reader = new FileReader();
   reader.onload = () => {
     const img = new Image();
-    img.onload = () => {
-      currentPhotoData = drawResizedImage(img, img.width, img.height);
-      showPhotoPreview(currentPhotoData);
-      cameraStatus.textContent = 'Image attached.';
-    };
+    img.onload = () => setPhoto(compressImage(img, img.width, img.height), 'Image attached.');
     img.src = reader.result;
   };
   reader.readAsDataURL(file);
-}
-
-function showPhotoPreview(dataUrl) {
-  photoPreview.src = dataUrl;
-  photoPreviewWrap.hidden = false;
-}
-
-function removePhoto() {
-  currentPhotoData = null;
-  photoPreview.src = '';
-  photoPreviewWrap.hidden = true;
-  photoFileInput.value = '';
-  cameraStatus.textContent = '';
 }
 
 // --- Native feature 2: Geolocation API ---
 
 async function reverseGeocode(lat, lng) {
   const url = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=16`;
-  const response = await fetch(url, {
-    headers: { Accept: 'application/json' },
-  });
-
-  if (!response.ok) {
-    throw new Error('Geocoding request failed');
-  }
-
-  const data = await response.json();
-  const addr = data.address || {};
-  const parts = [
-    addr.road || addr.neighbourhood,
-    addr.city || addr.town || addr.village,
-    addr.country,
-  ].filter(Boolean);
-
-  return parts.length > 0 ? parts.join(', ') : data.display_name;
+  const res = await fetch(url, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error('Geocoding failed');
+  const data = await res.json();
+  const a = data.address || {};
+  const parts = [a.road || a.neighbourhood, a.city || a.town || a.village, a.country].filter(Boolean);
+  return parts.length ? parts.join(', ') : data.display_name;
 }
 
 function getLocation() {
   if (!('geolocation' in navigator)) {
-    locationStatus.textContent = 'Geolocation is not supported by this browser.';
+    $('location-status').textContent = 'Geolocation is not supported in this browser.';
     return;
   }
 
-  btnGetLocation.disabled = true;
-  locationStatus.textContent = 'Getting your GPS coordinates...';
+  $('btn-get-location').disabled = true;
+  $('location-status').textContent = 'Getting GPS coordinates...';
 
   navigator.geolocation.getCurrentPosition(
-    async (position) => {
-      const lat = position.coords.latitude;
-      const lng = position.coords.longitude;
-      const coordsText = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-
-      currentLocation = { lat, lng, label: coordsText };
-      btnClearLocation.hidden = false;
-      btnGetLocation.disabled = false;
+    async ({ coords }) => {
+      const { latitude: lat, longitude: lng } = coords;
+      const label = `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+      locationData = { lat, lng, label };
+      $('btn-clear-location').hidden = false;
+      $('btn-get-location').disabled = false;
 
       if (!navigator.onLine) {
-        locationStatus.textContent = `Saved coordinates: ${coordsText} (offline, address lookup skipped).`;
+        $('location-status').textContent = `Saved coordinates: ${label} (offline).`;
         return;
       }
 
-      locationStatus.textContent = `Coordinates found (${coordsText}). Looking up address...`;
-
+      $('location-status').textContent = `Coordinates found (${label}). Looking up address...`;
       try {
-        const placeName = await reverseGeocode(lat, lng);
-        if (placeName && currentLocation) {
-          currentLocation.label = placeName;
-          locationStatus.textContent = `Location: ${placeName}`;
+        const place = await reverseGeocode(lat, lng);
+        if (place && locationData) {
+          locationData.label = place;
+          $('location-status').textContent = `Location: ${place}`;
         }
       } catch {
-        locationStatus.textContent = `Location: ${coordsText} (could not fetch street name).`;
+        $('location-status').textContent = `Location: ${label}`;
       }
     },
     (err) => {
-      btnGetLocation.disabled = false;
-      if (err.code === err.PERMISSION_DENIED) {
-        locationStatus.textContent = 'Location permission was denied.';
-      } else {
-        locationStatus.textContent = 'Unable to get your current location.';
-      }
+      $('btn-get-location').disabled = false;
+      $('location-status').textContent = err.code === err.PERMISSION_DENIED
+        ? 'Location permission denied.'
+        : 'Unable to get your location.';
     },
     { enableHighAccuracy: true, timeout: 10000 }
   );
 }
 
 function clearLocation() {
-  currentLocation = null;
-  btnClearLocation.hidden = true;
-  locationStatus.textContent = 'No location attached.';
+  locationData = null;
+  $('btn-clear-location').hidden = true;
+  $('location-status').textContent = 'No location attached.';
 }
 
-// --- Form submission ---
-
-function resetForm() {
-  noteForm.reset();
-  stopCamera();
-  removePhoto();
-  clearLocation();
-}
-
-noteForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-
-  const title = titleInput.value.trim();
-  if (!title) return;
-
-  const newNote = {
-    id: String(Date.now()),
-    title,
-    body: bodyInput.value.trim(),
-    photo: currentPhotoData,
-    location: currentLocation,
-    createdAt: Date.now(),
-  };
-
-  const notes = loadNotes();
-  notes.unshift(newNote);
-
-  if (saveNotes(notes)) {
-    resetForm();
-    window.location.hash = '#notes';
-  }
-});
-
-// --- Online / offline status handling ---
+// --- Connection status & events ---
 
 function updateConnectionStatus() {
-  const isOnline = navigator.onLine;
-  offlineBanner.hidden = isOnline;
-  connectionBadge.textContent = isOnline ? 'Online' : 'Offline';
-  connectionBadge.classList.toggle('online', isOnline);
-  connectionBadge.classList.toggle('offline', !isOnline);
-
-  if (!views.info.hidden) {
-    renderInfo();
-  }
+  const online = navigator.onLine;
+  $('offline-banner').hidden = online;
+  $('connection-badge').textContent = online ? 'Online' : 'Offline';
+  $('connection-badge').className = `status-badge ${online ? 'online' : 'offline'}`;
+  if (!$('view-info').hidden) renderInfo();
 }
 
-// --- Event listeners ---
+$('note-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const title = $('note-title').value.trim();
+  if (!title) return;
 
-searchInput.addEventListener('input', renderNotes);
-btnOpenCamera.addEventListener('click', openCamera);
-btnTakePhoto.addEventListener('click', takePhoto);
-btnCloseCamera.addEventListener('click', () => {
-  stopCamera();
-  cameraStatus.textContent = '';
+  const notes = loadNotes();
+  notes.unshift({
+    id: String(Date.now()),
+    title,
+    body: $('note-body').value.trim(),
+    photo: photoData,
+    location: locationData,
+    createdAt: Date.now(),
+  });
+
+  if (saveNotes(notes)) {
+    $('note-form').reset();
+    stopCamera();
+    setPhoto(null, '');
+    clearLocation();
+    location.hash = '#notes';
+  }
 });
-photoFileInput.addEventListener('change', handleFileUpload);
-btnRemovePhoto.addEventListener('click', removePhoto);
-btnGetLocation.addEventListener('click', getLocation);
-btnClearLocation.addEventListener('click', clearLocation);
 
-btnClearAll.addEventListener('click', () => {
-  if (confirm('Delete all saved notes? This cannot be undone.')) {
+$('search-input').addEventListener('input', renderNotes);
+$('btn-open-camera').addEventListener('click', openCamera);
+$('btn-take-photo').addEventListener('click', takePhoto);
+$('btn-close-camera').addEventListener('click', () => { stopCamera(); $('camera-status').textContent = ''; });
+$('photo-file-input').addEventListener('change', handleFileUpload);
+$('btn-remove-photo').addEventListener('click', () => setPhoto(null, ''));
+$('btn-get-location').addEventListener('click', getLocation);
+$('btn-clear-location').addEventListener('click', clearLocation);
+
+$('btn-clear-all').addEventListener('click', () => {
+  if (confirm('Delete all saved notes?')) {
     localStorage.removeItem(STORAGE_KEY);
     renderInfo();
   }
 });
 
-// Capture the browser's install prompt so we can trigger it from the Info view
-window.addEventListener('beforeinstallprompt', (event) => {
-  event.preventDefault();
-  deferredInstallPrompt = event;
-  btnInstall.hidden = false;
+// Optional in-app install button
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  $('btn-install').hidden = false;
 });
 
-btnInstall.addEventListener('click', async () => {
-  if (!deferredInstallPrompt) return;
-  deferredInstallPrompt.prompt();
-  await deferredInstallPrompt.userChoice;
-  deferredInstallPrompt = null;
-  btnInstall.hidden = true;
+$('btn-install').addEventListener('click', async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null;
+  $('btn-install').hidden = true;
 });
 
 window.addEventListener('online', updateConnectionStatus);
 window.addEventListener('offline', updateConnectionStatus);
 window.addEventListener('hashchange', handleRoute);
 
-// Register Service Worker for offline caching
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch((err) => {
-      console.error('Service Worker registration failed:', err);
-    });
-  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js'));
 }
 
-// Initial render
 updateConnectionStatus();
 handleRoute();
